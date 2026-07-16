@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         全屏右键：返回优先
 // @namespace    https://github.com/askofcc/edge-fullscreen-back-first
-// @version      1.4.0
-// @description  全屏时空白处右键：返回放第一，「退出全屏」挪到底，减少误触
+// @version      1.5.0
+// @description  全屏空白处右键：尽量还原原生页面菜单，「退出全屏」挪到底，减少误触
 // @author       askofcc
 // @match        *://*/*
 // @match        <all_urls>
@@ -63,7 +63,6 @@
     armedAt = 0;
   }
 
-  // 必须同步调用；导航 API 有时“调用成功但不走”，所以多路兜底
   function goBack() {
     const targets = [window, window.top, window.parent].filter(Boolean);
     for (const w of targets) {
@@ -84,7 +83,6 @@
         return true;
       } catch (_) {}
     }
-    // 最后一招：用 referrer（仅跨站直达时有效）
     try {
       if (document.referrer) {
         location.assign(document.referrer);
@@ -132,6 +130,102 @@
     return false;
   }
 
+  function safeFilename(name) {
+    return String(name || 'page')
+      .replace(/[\\/:*?"<>|]+/g, '_')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 80) || 'page';
+  }
+
+  // 油猴拿不到浏览器原生「另存为」对话框，尽量保存当前 DOM 为 HTML
+  function savePageAs() {
+    try {
+      const html = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
+      const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = safeFilename(document.title) + '.html';
+      a.rel = 'noopener';
+      document.documentElement.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+      return true;
+    } catch (err) {
+      console.warn('[全屏右键] saveAs failed', err);
+      return false;
+    }
+  }
+
+  function printPage() {
+    try {
+      window.print();
+      return true;
+    } catch (_) {
+      try {
+        (window.top || window).print();
+        return true;
+      } catch (err) {
+        console.warn('[全屏右键] print failed', err);
+        return false;
+      }
+    }
+  }
+
+  async function copyPageUrl() {
+    const url = location.href;
+    try {
+      await navigator.clipboard.writeText(url);
+      return true;
+    } catch (_) {}
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = url;
+      ta.style.cssText = 'position:fixed;left:-9999px;top:0';
+      document.documentElement.appendChild(ta);
+      ta.focus();
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch (err) {
+      console.warn('[全屏右键] copy url failed', err);
+      return false;
+    }
+  }
+
+  function selectAll() {
+    try {
+      const ok = document.execCommand('selectAll');
+      if (ok) return true;
+    } catch (_) {}
+    try {
+      const range = document.createRange();
+      range.selectNodeContents(document.body || document.documentElement);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      return true;
+    } catch (err) {
+      console.warn('[全屏右键] selectAll failed', err);
+      return false;
+    }
+  }
+
+  function viewSource() {
+    try {
+      const href = location.href;
+      // view-source: 在部分浏览器可直接打开
+      window.open('view-source:' + href, '_blank', 'noopener,noreferrer');
+      return true;
+    } catch (err) {
+      console.warn('[全屏右键] viewSource failed', err);
+      return false;
+    }
+  }
+
   function exitFullscreenBestEffort() {
     const el = document.fullscreenElement || document.webkitFullscreenElement;
     if (el) {
@@ -153,6 +247,11 @@
     back: goBack,
     forward: goForward,
     reload: reloadPage,
+    saveAs: savePageAs,
+    print: printPage,
+    copyUrl: () => { copyPageUrl(); return true; },
+    selectAll,
+    viewSource,
     exit: exitFullscreenBestEffort
   };
 
@@ -194,17 +293,12 @@
     return null;
   }
 
-  // 关键：在 window 捕获阶段处理菜单点击。
-  // 很多站点（YouTube）会在 document 捕获阶段 stopPropagation，
-  // 按钮自己的 listener 根本收不到事件。
   function onMenuPointer(e) {
     if (!menu) return;
-    // 只响应主键
     if (e.button != null && e.button !== 0) return;
 
     const actionEl = findActionEl(e);
     if (!actionEl) {
-      // 点在菜单空白处：吞掉，避免关掉后落到页面
       const onMenu = eventPath(e).some((n) => n === menu || (n instanceof Node && menu.contains(n)));
       if (onMenu) {
         e.preventDefault();
@@ -226,13 +320,10 @@
     e.stopPropagation();
     if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
 
-    // pointerdown/mousedown 先武装；click/pointerup 再执行一次兜底
-    // 有些环境合成点击不走完整 pointer 序列
     if (e.type === 'pointerdown' || e.type === 'mousedown') {
       armedAction = action;
       armedAt = Date.now();
       runAction(action);
-      // 不立刻 hide：等 click 完成，避免某些站点丢手势
       setTimeout(() => hide(), 0);
       return;
     }
@@ -241,7 +332,6 @@
       const same = armedAction === action && Date.now() - armedAt < 800;
       if (!same) runAction(action);
       hide();
-      return;
     }
   }
 
@@ -262,7 +352,6 @@
       right.style.cssText = 'opacity:.45;font-size:12px;pointer-events:none;';
       btn.appendChild(right);
     }
-    // 再挂一层直连监听，防止 window 捕获链被奇怪页面搞坏
     const direct = (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
@@ -300,7 +389,7 @@
     menu.style.cssText = [
       'position:fixed',
       'z-index:2147483647',
-      'min-width:180px',
+      'min-width:220px',
       'padding:6px',
       `border:1px solid ${dark ? 'rgba(255,255,255,.12)' : 'rgba(0,0,0,.12)'}`,
       'border-radius:10px',
@@ -312,11 +401,18 @@
       'pointer-events:auto'
     ].join(';');
 
-    // 核心：返回第一，退出全屏垫底
-    // 不根据 history.length 禁用返回：SPA 里这个值不可靠
+    // 尽量还原原生「页面空白菜单」顺序，仅把「退出全屏」挪到底
+    // 说明：投射 / 发送到设备 / 翻译 / 检查 等浏览器内置能力，油猴调不到
     menu.appendChild(mkItem('返回', '⌘[', true, 'back'));
     menu.appendChild(mkItem('前进', '⌘]', true, 'forward'));
     menu.appendChild(mkItem('重新加载', '⌘R', true, 'reload'));
+    menu.appendChild(mkSep());
+    menu.appendChild(mkItem('另存为…', '⌘S', true, 'saveAs'));
+    menu.appendChild(mkItem('打印…', '⌘P', true, 'print'));
+    menu.appendChild(mkSep());
+    menu.appendChild(mkItem('复制页面地址', '', true, 'copyUrl'));
+    menu.appendChild(mkItem('全选', '⌘A', true, 'selectAll'));
+    menu.appendChild(mkItem('查看网页源代码', '', true, 'viewSource'));
     menu.appendChild(mkSep());
     menu.appendChild(mkItem('退出全屏', 'Esc', true, 'exit'));
 
@@ -352,13 +448,11 @@
     show(e.clientX, e.clientY);
   }, true);
 
-  // 捕获阶段：比站点脚本更早接到菜单点击
   window.addEventListener('pointerdown', onMenuPointer, true);
   window.addEventListener('mousedown', onMenuPointer, true);
   window.addEventListener('pointerup', onMenuPointer, true);
   window.addEventListener('click', onMenuPointer, true);
 
-  // 点菜单外部才关闭
   window.addEventListener('pointerdown', (e) => {
     if (!menu) return;
     const onMenu = eventPath(e).some((n) => n === menu || (n instanceof Node && menu.contains(n)));
