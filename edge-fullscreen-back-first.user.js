@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         全屏右键：返回优先
 // @namespace    https://github.com/askofcc/edge-fullscreen-back-first
-// @version      1.5.0
-// @description  全屏空白处右键：尽量还原原生页面菜单，「退出全屏」挪到底，减少误触
+// @version      1.6.0
+// @description  全屏空白处右键：尽量还原常用页面菜单，「退出全屏」垫底；含开发者工具提示
 // @author       askofcc
 // @match        *://*/*
 // @match        <all_urls>
@@ -226,7 +226,50 @@
     }
   }
 
+  function showTip(msg) {
+    try {
+      const tip = document.createElement('div');
+      tip.textContent = msg;
+      tip.style.cssText = [
+        'position:fixed',
+        'z-index:2147483647',
+        'left:50%',
+        'bottom:28px',
+        'transform:translateX(-50%)',
+        'max-width:min(90vw,420px)',
+        'padding:10px 14px',
+        'border-radius:10px',
+        'background:rgba(20,20,20,.92)',
+        'color:#fff',
+        'font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif',
+        'box-shadow:0 8px 24px rgba(0,0,0,.25)',
+        'pointer-events:none'
+      ].join(';');
+      (document.documentElement || document.body).appendChild(tip);
+      setTimeout(() => tip.remove(), 2200);
+    } catch (_) {}
+  }
+
+  // 油猴无法可靠打开浏览器开发者工具（快捷键合成事件通常被浏览器忽略）
+  // 点击后尽量尝试，并提示原生快捷键
+  function openDevToolsBestEffort() {
+    const combos = [
+      { key: 'i', code: 'KeyI', keyCode: 73, which: 73, metaKey: true, altKey: true, bubbles: true, cancelable: true },
+      { key: 'I', code: 'KeyI', keyCode: 73, which: 73, metaKey: true, altKey: true, shiftKey: true, bubbles: true, cancelable: true },
+      { key: 'F12', code: 'F12', keyCode: 123, which: 123, bubbles: true, cancelable: true }
+    ];
+    for (const opts of combos) {
+      try {
+        window.dispatchEvent(new KeyboardEvent('keydown', opts));
+        document.dispatchEvent(new KeyboardEvent('keydown', opts));
+      } catch (_) {}
+    }
+    showTip('开发者工具请用快捷键：⌥⌘I 或 F12');
+    return true;
+  }
+
   function exitFullscreenBestEffort() {
+
     const el = document.fullscreenElement || document.webkitFullscreenElement;
     if (el) {
       const fn = document.exitFullscreen || document.webkitExitFullscreen;
@@ -252,6 +295,7 @@
     copyUrl: () => { copyPageUrl(); return true; },
     selectAll,
     viewSource,
+    devtools: openDevToolsBestEffort,
     exit: exitFullscreenBestEffort
   };
 
@@ -402,7 +446,7 @@
     ].join(';');
 
     // 尽量还原原生「页面空白菜单」顺序，仅把「退出全屏」挪到底
-    // 说明：投射 / 发送到设备 / 翻译 / 检查 等浏览器内置能力，油猴调不到
+    // 说明：投射 / 发送到设备 / 翻译 等浏览器内置能力，油猴调不到；开发者工具只能提示快捷键
     menu.appendChild(mkItem('返回', '⌘[', true, 'back'));
     menu.appendChild(mkItem('前进', '⌘]', true, 'forward'));
     menu.appendChild(mkItem('重新加载', '⌘R', true, 'reload'));
@@ -413,6 +457,7 @@
     menu.appendChild(mkItem('复制页面地址', '', true, 'copyUrl'));
     menu.appendChild(mkItem('全选', '⌘A', true, 'selectAll'));
     menu.appendChild(mkItem('查看网页源代码', '', true, 'viewSource'));
+    menu.appendChild(mkItem('打开开发者工具', '⌥⌘I', true, 'devtools'));
     menu.appendChild(mkSep());
     menu.appendChild(mkItem('退出全屏', 'Esc', true, 'exit'));
 
